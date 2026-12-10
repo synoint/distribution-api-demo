@@ -7,6 +7,7 @@ import { useConstants } from '@/composables/useConstants';
 import EndpointBadge from '@/components/EndpointBadge.vue';
 import JsonPreview from '@/components/JsonPreview.vue';
 import TestModeDisclaimer from '@/components/TestModeDisclaimer.vue';
+import ApiErrorMessage from '@/components/ApiErrorMessage.vue';
 
 /**
  * Survey (subset) creation — the heart of the Distribution API workflow.
@@ -147,26 +148,23 @@ function cleanQuota(quota) {
 
 /* ---------- Step 4: Providers ---------- */
 const providerList = useAsync(() => api.get('/reference/providers'));
-const panels = useAsync(() => api.get(`/reference/panels?country=${targeting.countryId}`));
 onMounted(providerList.run);
-const providerRows = ref([{ provider: null, percentage: 100, panelIds: [] }]);
+const providerRows = ref([{ provider: null, percentage: 100 }]);
 const availableProviders = computed(() => providerList.data.value?.providers ?? []);
-// Only providers flagged `supportsPanelSelection` accept specific `panelIds`;
-// those ids are the panels' `referenceId`, not their `id`.
+// Providers flagged `supportsPanelSelection` (currently Syno) can be narrowed
+// to specific panels — but only to panels from the survey's available-panels
+// list (GET /subsets/{id}/providers/{allocationId}/available-panels), which
+// exists once the survey does. So panels are picked after creation, on the
+// survey's Providers tab, and this payload sends no `panelIds`.
 const supportsPanelSelection = (providerId) =>
   availableProviders.value.find((provider) => provider.id === providerId)?.supportsPanelSelection ?? false;
-const panelsFor = (providerId) =>
-  (panels.data.value?.panels ?? []).filter((panel) => panel.provider === providerId);
-watch(() => providerRows.value.map((row) => row.provider), () => {
-  for (const row of providerRows.value) {
-    if (!supportsPanelSelection(row.provider)) row.panelIds = [];
-  }
-});
+const hasPanelProvider = computed(() =>
+  providerRows.value.some((row) => row.provider && supportsPanelSelection(row.provider)));
 // One row per supply source at most — with a single available provider
 // (e.g. test accounts) there is nothing to split, so no extra rows.
 const canAddProviderRow = computed(() => providerRows.value.length < availableProviders.value.length);
 function addProviderRow() {
-  providerRows.value.push({ provider: null, percentage: 0, panelIds: [] });
+  providerRows.value.push({ provider: null, percentage: 0 });
 }
 function removeProviderRow(index) {
   providerRows.value.splice(index, 1);
@@ -177,8 +175,6 @@ const percentageTotal = computed(() =>
 // Providers are optional: with none selected, defaults are assigned at launch.
 const providersValid = computed(() =>
   !selectedProviderRows.value.length || percentageTotal.value === 100);
-
-watch(step, (next) => { if (next === 4 && targeting.countryId) panels.run(); });
 
 /* ---------- Step 5: Review & create ---------- */
 const payload = computed(() => ({
@@ -209,7 +205,6 @@ const payload = computed(() => ({
     .map((row) => ({
       provider: Number(row.provider),
       percentage: Number(row.percentage),
-      ...(row.panelIds.length ? { panelIds: row.panelIds.map(Number) } : {}),
     })),
 }));
 
@@ -438,12 +433,15 @@ async function submit() {
     <div v-show="step === 4" class="card">
       <h2 style="margin-top: 0">Providers</h2>
       <EndpointBadge method="GET" path="/reference/providers" />
-      <EndpointBadge method="GET" path="/reference/panels?country=…" />
       <p class="muted">
-        Allocate the survey limit across supply sources. Percentages must total 100. Panels
-        (optional, only for providers that support panel selection) narrow fieldwork to dedicated
-        panelist pools. Providers are optional: leave them all empty and the API stores none now
-        and assigns default providers when the survey is launched.
+        Allocate the survey limit across supply sources. Percentages must total 100. Providers are
+        optional: leave them all empty and the API stores none now and assigns default providers
+        when the survey is launched.
+      </p>
+      <p class="muted">
+        <strong>Panels</strong> are chosen after the survey is created: for providers with panel
+        selection (currently Syno) the survey's Providers tab lists the panels this survey may use,
+        each with its CPI, and saves your choice. The API only accepts panels from that list.
       </p>
       <TestModeDisclaimer>
         for test accounts only the test provider is available — other providers in the payload are
@@ -461,12 +459,8 @@ async function submit() {
         <label class="field"><span>Percentage</span>
           <input v-model="row.percentage" type="number" min="1" max="100" />
         </label>
-        <label v-if="supportsPanelSelection(row.provider)" class="field"><span>Panels (optional)</span>
-          <select v-model="row.panelIds" multiple>
-            <option v-for="panel in panelsFor(row.provider)" :key="panel.id" :value="panel.referenceId">
-              {{ panel.name }} (ref {{ panel.referenceId }})
-            </option>
-          </select>
+        <label v-if="supportsPanelSelection(row.provider)" class="field"><span>Panels</span>
+          <span class="hint">All panels for now — choose specific ones after creating the survey.</span>
         </label>
         <label v-if="providerRows.length > 1" class="field"><span>&nbsp;</span>
           <button class="secondary" type="button" @click="removeProviderRow(i)">Remove</button>
@@ -489,19 +483,27 @@ async function submit() {
       <h2 style="margin-top: 0">Review &amp; create</h2>
       <p class="muted">This exact JSON will be POSTed to <code>/samples/{{ sampleId }}/subsets</code>:</p>
       <JsonPreview title="Request payload" :value="payload" open />
-      <p v-if="create.error.value" class="error-text">
-        {{ create.error.value.message }}
-        <JsonPreview v-if="create.error.value.problem" title="Error response (422?)" :value="create.error.value.problem" open />
-      </p>
+      <ApiErrorMessage :error="create.error.value" />
       <template v-if="create.data.value">
         <p>✅ Survey created — id <strong>{{ create.data.value.id }}</strong>, status Draft. It will not field until you set it Live.</p>
+        <!-- `warning` (null or a message) — e.g. some providers don't support the chosen country/language. -->
+        <p v-if="create.data.value.warning" class="warn-banner">⚠️ {{ create.data.value.warning }}</p>
         <JsonPreview title="Response (201 Created)" :value="create.data.value" />
         <div class="row">
           <button class="secondary" :disabled="feasibility.loading.value" @click="feasibility.run">
             Check feasibility now
           </button>
           <p v-if="feasibility.error.value" class="error-text">{{ feasibility.error.value.message }}</p>
-          <button @click="router.push({ name: 'survey-detail', params: { sampleId, subsetId: create.data.value.id } })">
+          <button
+            v-if="hasPanelProvider"
+            @click="router.push({ name: 'survey-detail', params: { sampleId, subsetId: create.data.value.id }, query: { tab: 'Providers' } })"
+          >
+            Next: choose panels
+          </button>
+          <button
+            :class="{ secondary: hasPanelProvider }"
+            @click="router.push({ name: 'survey-detail', params: { sampleId, subsetId: create.data.value.id } })"
+          >
             Open survey
           </button>
         </div>
@@ -523,6 +525,12 @@ async function submit() {
 </template>
 
 <style scoped>
+.warn-banner {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius);
+  padding: 0.75rem 1rem;
+}
 .steps {
   display: flex;
   gap: 0.4rem;

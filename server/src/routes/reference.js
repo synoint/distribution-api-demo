@@ -11,9 +11,12 @@ import { Router } from 'express';
  *                 lists only languages some provider can field there)
  *  - genders    → `gender` (0 Any · 1 Male · 2 Female)
  *  - statuses   → survey lifecycle status ids/names
+ *  - response-statuses → response status ids/names; `changeable` marks the
+ *                 ones a response can be changed to (reconciliation)
  *  - providers  → `providers[].provider` (supply sources; per-provider
  *                 countries/languages narrow what can be targeted)
- *  - panels     → `providers[].panelIds` (dedicated panelist pools)
+ *  - panels     → browse dedicated panelist pools (a survey's selectable
+ *                 panels come from …/providers/{id}/available-panels)
  *  - questions  → profiling questions; chosen answer ids → `profilingIds`
  */
 export function referenceRouter(api) {
@@ -38,6 +41,10 @@ export function referenceRouter(api) {
     res.json(await api.get(`/reference/genders/${req.params.id}`)));
 
   router.get('/statuses', async (req, res) => res.json(await api.get('/reference/statuses')));
+  // GET /reference/response-statuses — {responseStatuses: [{id, name,
+  // changeable}]}. Collection only (no single-status route).
+  router.get('/response-statuses', async (req, res) =>
+    res.json(await api.get('/reference/response-statuses')));
   router.get('/statuses/:id', async (req, res) =>
     res.json(await api.get(`/reference/statuses/${req.params.id}`)));
 
@@ -58,8 +65,10 @@ export function referenceRouter(api) {
       `/reference/providers/${req.params.providerId}/countries/${req.params.countryId}/languages`)));
 
   // GET /reference/panels?country={countryId}&provider={providerId} — both
-  // filters optional, positive integers (422 otherwise). A panel's
-  // `referenceId` (not its `id`) is what goes into `providers[].panelIds`.
+  // filters optional, positive integers (422 otherwise).
+  // Private panels of other companies are hidden (and 404 by id). To pick
+  // panels for a survey, use …/providers/{id}/available-panels instead —
+  // only panels from that list are accepted in `panelIds`.
   // Note: TEST accounts always receive the dedicated test panel; the filters
   // are ignored upstream for them.
   router.get('/panels', async (req, res) =>

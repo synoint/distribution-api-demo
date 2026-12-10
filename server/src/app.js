@@ -8,6 +8,7 @@ import { repricingsRouter } from './routes/repricings.js';
 import { quotasRouter } from './routes/quotas.js';
 import { responsesRouter } from './routes/responses.js';
 import { statisticsRouter } from './routes/statistics.js';
+import { eventsRouter } from './routes/events.js';
 import { metaRouter } from './routes/meta.js';
 
 /**
@@ -17,12 +18,16 @@ import { metaRouter } from './routes/meta.js';
  *
  *   /api/reference/*                          reference data lookups
  *   /api/samples*                             projects (samples) + close/archive/restore
- *   /api/samples/:sampleId/subsets*           surveys (subsets) + status/limit
- *   /api/subsets/:subsetId/providers*         provider allocation (add/remove)
+ *   /api/samples/:sampleId/subsets*           surveys (subsets) + status/limit,
+ *                                             soft launch / launch fully / soft limit
+ *   /api/subsets/:subsetId/providers*         provider allocation (add/update/remove,
+ *                                             available panels with CPI)
  *   /api/subsets/:subsetId/repricings*        provider repricing (accept/decline)
  *   /api/subsets/:subsetId/global-quota-groups*  quotas (read)
  *   /api/global-quota-groups/* /global-quotas/*  quotas (read)
  *   /api/responses/* /api/subsets/:id/responses* reconciliation
+ *   /api/samples/:sampleId/responses/statuses bulk reconciliation
+ *   /api/subsets/:subsetId/events             what happened since launch
  *   /api/subsets/:subsetId/statistics|feasibility  monitoring & costs
  *   /api/meta/constants                       demo-only: domain constants
  */
@@ -44,6 +49,7 @@ export function createApp({ api } = {}) {
   app.use('/api', quotasRouter(api));
   app.use('/api', responsesRouter(api));
   app.use('/api', statisticsRouter(api));
+  app.use('/api', eventsRouter(api));
   app.use('/api', metaRouter());
 
   app.use(notFound);

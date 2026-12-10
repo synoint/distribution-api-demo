@@ -8,7 +8,8 @@ import { Router } from 'express';
  *    dropoutRate, incidenceRate, lengthOfInterview, currentCost}
  *   `dropoutRate`, `incidenceRate` (%) and `lengthOfInterview` (minutes)
  *   are integers, or null until there is data to compute them.
- *   `currentCost` is the accrued fieldwork cost so far (e.g. "12.5EUR").
+ *   `currentCost` is the accrued fieldwork cost so far, a string with your
+ *   company's currency appended (e.g. "12.5EUR"; "" before any responses).
  *
  * Feasibility (run BEFORE launching!):
  *   {feasible, estimatedCpi, estimatedCost,
@@ -16,6 +17,7 @@ import { Router } from 'express';
  *   feasible      — completes realistically achievable with this targeting
  *   estimatedCpi  — cost per complete (falls with higher IR, rises with LOI)
  *   estimatedCost — projected total for the survey's limit
+ *                   (both strings in your company's currency, e.g. "1.85USD")
  *   pricedProviderCount / totalProviderCount — how many of the providers
  *                   considered are included in the estimate; when not all
  *                   are, the estimate may still change

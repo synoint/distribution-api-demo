@@ -5,13 +5,14 @@ import { useAsync } from '@/composables/useAsync';
 import { useConstants } from '@/composables/useConstants';
 import EndpointBadge from '@/components/EndpointBadge.vue';
 import TestModeDisclaimer from '@/components/TestModeDisclaimer.vue';
+import StatusBadge from '@/components/StatusBadge.vue';
 
 /**
  * Browser for all read-only /reference/* lookups — the data you need when
  * building a survey payload (ids for countries, languages, regions,
  * profiling answers, providers, panels).
  */
-const TABS = ['Countries', 'Languages', 'Genders', 'Statuses', 'Providers', 'Panels', 'Questions'];
+const TABS = ['Countries', 'Languages', 'Genders', 'Statuses', 'Response statuses', 'Providers', 'Panels', 'Questions'];
 const tab = ref('Countries');
 
 // Status explanations (shared with the API guide via /api/meta/constants).
@@ -22,10 +23,13 @@ const languages = useAsync(() => api.get('/reference/languages'));
 const genders = useAsync(() => api.get('/reference/genders'));
 const statuses = useAsync(() => api.get('/reference/statuses'));
 const providers = useAsync(() => api.get('/reference/providers'));
+// Collection key upstream: `responseStatuses`; `changeable` marks the
+// statuses a response can be changed to during reconciliation.
+const responseStatuses = useAsync(() => api.get('/reference/response-statuses'));
 
 const loaders = {
   Countries: countries, Languages: languages, Genders: genders,
-  Statuses: statuses, Providers: providers,
+  Statuses: statuses, 'Response statuses': responseStatuses, Providers: providers,
 };
 watch(tab, (next) => { if (loaders[next] && !loaders[next].data.value) loaders[next].run(); }, { immediate: true });
 
@@ -158,6 +162,28 @@ const questions = useAsync(() => api.get(`/reference/questions?countryId=${quest
           <tr v-for="status in statuses.data.value.statuses" :key="status.id">
             <td>{{ status.id }}</td><td>{{ status.name }}</td>
             <td>{{ constants?.surveyStatusDescriptions?.[status.id] }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div v-if="tab === 'Response statuses'" class="card">
+      <EndpointBadge method="GET" path="/reference/response-statuses" />
+      <p class="muted">
+        Every status a response (one respondent attempt) can have. <code>changeable</code> marks
+        the ones you can change a response <em>to</em> when reconciling — via
+        <code>PATCH /subsets/{id}/responses/{guid}/status</code> or in bulk via
+        <code>PATCH /samples/{id}/responses/statuses</code>. The demo builds its status labels and
+        "Set status" options from this list.
+      </p>
+      <p v-if="responseStatuses.error.value" class="error-text">{{ responseStatuses.error.value.message }}</p>
+      <table v-if="responseStatuses.data.value">
+        <thead><tr><th>ID</th><th>Name</th><th>Changeable</th></tr></thead>
+        <tbody>
+          <tr v-for="status in responseStatuses.data.value.responseStatuses" :key="status.id">
+            <td>{{ status.id }}</td>
+            <td><StatusBadge :status="status.id" kind="response" /></td>
+            <td>{{ status.changeable ? 'yes — settable' : '' }}</td>
           </tr>
         </tbody>
       </table>

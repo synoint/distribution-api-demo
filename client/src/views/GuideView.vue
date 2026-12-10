@@ -76,6 +76,13 @@ const constants = useConstants();
           closed or archived).
         </li>
         <li>
+          <strong>Choose panels</strong> (optional, Syno) — while the survey is Draft, list the panels
+          it may use with <EndpointBadge method="GET" path="/subsets/{id}/providers/{allocationId}/available-panels" />
+          and save the ones you want with
+          <EndpointBadge method="PATCH" path="/subsets/{id}/providers/{allocationId}" />. See
+          <em>Choosing panels</em> below.
+        </li>
+        <li>
           <strong>Check feasibility</strong> — <EndpointBadge method="GET" path="/subsets/{id}/feasibility" />
           returns achievable completes, estimated CPI and total cost. CPI falls with higher
           incidence rate and rises with longer interviews.
@@ -83,23 +90,33 @@ const constants = useConstants();
         <li>
           <strong>Launch</strong> — <EndpointBadge method="PATCH" path="…/subsets/{id}/status" />
           with <code>{status: 3}</code> (Live). Invitations start going out; fieldwork is billable.
+          Or launch carefully with a <strong>soft launch</strong> — collect a small part of the limit
+          first, check the data, then continue (see Soft launch below).
         </li>
         <li>
           <strong>Monitor</strong> — poll <EndpointBadge method="GET" path="/subsets/{id}/statistics" />
           and <EndpointBadge method="GET" path="/subsets/{id}/responses" />; adjust limits via
           <EndpointBadge method="PATCH" path="…/subsets/{id}/limit" /> (allowed after launch; the
           floor is the completes already achieved). If a provider's price rises during fieldwork it
-          stops collecting until you accept or decline the new price (see Repricing below).
+          stops collecting until you accept or decline the new price (see Repricing below). To know
+          <em>what happened and why</em> (e.g. paused because the limit was reached), read
+          <EndpointBadge method="GET" path="/subsets/{id}/events" /> (see Survey activity below).
         </li>
         <li>
           <strong>Reconcile</strong> — correct response statuses via
           <EndpointBadge method="PATCH" path="…/responses/{guid}/status" /> (e.g. reject a complete
-          that failed your quality checks).
+          that failed your quality checks), or many at once — up to 500 GUIDs from any survey of the
+          project — with <EndpointBadge method="PATCH" path="/samples/{id}/responses/statuses" />.
+          The statuses you can set are the ones flagged <code>changeable</code> in
+          <EndpointBadge method="GET" path="/reference/response-statuses" />. Rejecting completes is
+          capped per company — by default
+          at half of the survey's completes (<code>422</code> "Completes rejection limit reached"
+          beyond that).
         </li>
         <li>
           <strong>Close</strong> — set <code>{status: 6}</code>. Final: invoicing starts, and the
-          API rejects any further change (limits, providers, modification, response statuses) with
-          <code>409</code>.
+          API rejects any further change to the survey (limits, providers, modification) with
+          <code>409</code>; response status changes are refused with <code>422</code>.
         </li>
         <li>
           <strong>Close the project</strong> — once all fieldwork is done,
@@ -236,6 +253,60 @@ const constants = useConstants();
         Clients may only SET Live (3), Paused (4) or Closed (6), and only along allowed transitions
         — see <code>SURVEY_STATUS_TRANSITIONS</code> in <code>server/src/distribution/constants.js</code>.
       </p>
+
+      <h3>Soft launch</h3>
+      <p>
+        Launch a Draft survey for only part of its limit first — a <strong>soft limit</strong> — to
+        check the early data (drop-outs, incidence, answers) before committing the whole budget:
+      </p>
+      <ol>
+        <li>
+          <EndpointBadge method="PATCH" path="…/subsets/{id}/soft-launch" /> with
+          <code>{softLimit: 20}</code> (≥ 1, below the survey limit). The survey goes Live, each
+          provider gets its share of the soft limit, and the survey <strong>pauses</strong> once it
+          is collected. The answer carries <code>warning</code> (providers skipped at launch, or
+          null).
+        </li>
+        <li>
+          Optionally move the cap with
+          <EndpointBadge method="PATCH" path="…/subsets/{id}/soft-limit" /> (≥ the completes already
+          collected, below the full limit). A survey paused at its soft limit stays paused — set it
+          Live to continue up to the new cap.
+        </li>
+        <li>
+          Continue to the full limit with the body-less
+          <EndpointBadge method="PATCH" path="…/subsets/{id}/launch-fully" /> (Live or Paused; a
+          paused survey goes Live). If a provider fails, the others still continue and the API
+          answers <code>422</code> "Could not launch fully: … Launch fully again to retry." —
+          calling it again retries only the failed ones.
+        </li>
+      </ol>
+      <p>
+        The survey shows the state in <code>isSoftLaunch</code>, <code>softLimit</code> and
+        <code>canLaunchFully</code> (true while launching fully is possible, including a retry).
+      </p>
+
+      <h3>Survey activity</h3>
+      <p>
+        <EndpointBadge method="GET" path="/subsets/{id}/events" /> lists what happened to a survey
+        since it was launched, newest first: <code>{events: [{id, event, initiator, data,
+        createdAt}]}</code>. <code>initiator</code> is <code>user</code> (a request) or
+        <code>system</code> (done automatically). Event types: <code>launched</code> (every field as
+        launched), <code>launched_fully</code>, <code>status_changed</code> (<code>from</code>,
+        <code>to</code> and a <code>reason</code> such as <code>limit_reached</code>,
+        <code>soft_limit_reached</code> or <code>providers</code>; null when changed directly),
+        <code>limit_changed</code>, <code>soft_limit_changed</code>,
+        <code>field_period_changed</code>, <code>name_changed</code>,
+        <code>quota_limit_changed</code>, <code>provider_added</code>,
+        <code>provider_launched</code>, <code>repricing_accepted</code> and
+        <code>repricing_declined</code>. Filter with <code>?event=</code> and
+        <code>?since=</code> (ISO 8601, inclusive).
+      </p>
+      <p>
+        <strong>Polling:</strong> ask for the events since the newest <code>createdAt</code> you
+        have and skip the ids you already know — <code>since</code> is inclusive, so the last event
+        comes back again. The survey's <em>Activity</em> tab does exactly this.
+      </p>
     </div>
 
     <div class="card">
@@ -278,8 +349,8 @@ const constants = useConstants();
       <p>
         Providers are sample marketplaces differing in country coverage and pricing. Allocate the
         survey limit across them with percentages totalling 100; optionally narrow fieldwork to
-        specific <em>panels</em> (dedicated panelist pools — pass the panels'
-        <code>referenceId</code>s, only for providers with <code>supportsPanelSelection</code>).
+        specific <em>panels</em> (dedicated panelist pools, only for providers with
+        <code>supportsPanelSelection</code> — see <em>Choosing panels</em> below).
       </p>
       <p>
         Manage the allocation of an existing survey with
@@ -287,9 +358,67 @@ const constants = useConstants();
         the provider must support the survey's country and language, and <code>percentage</code>
         falls back to a default share when omitted) and
         <EndpointBadge method="DELETE" path="/subsets/{id}/providers/{allocationId}" /> (only while
-        Draft; note it takes the allocation's own <code>id</code>, not the provider id). A survey
-        without providers gets defaults assigned when it is launched; at launch, providers that
-        can't field the survey's country/language are skipped automatically.
+        Draft). A survey without providers gets defaults assigned when it is launched; at launch,
+        default providers that can't field the survey's country/language are skipped (the survey
+        then carries a <code>warning</code>), while a provider <em>you</em> chose that can't field
+        it makes the launch fail with <code>422</code>. Creating or modifying a survey also answers
+        with a <code>warning</code> (null, or which providers don't support the country/language).
+      </p>
+      <p>
+        Every <code>/subsets/{id}/providers/{allocationId}</code> route takes the
+        <strong>allocation's own <code>id</code></strong> — the <code>id</code> of an entry in
+        <EndpointBadge method="GET" path="/subsets/{id}/providers" /> (collection key
+        <code>subsetProviders</code>) or of the <code>POST</code> response — never the provider id.
+        That includes <EndpointBadge method="GET" path="/subsets/{id}/providers/{allocationId}" />:
+        it used to take the provider id, which is deprecated (sunset 13 Nov 2026; such responses
+        carry <code>Deprecation</code> and <code>Sunset</code> headers). The collection returns
+        only public fields: <code>id</code>, <code>provider</code>, <code>percentage</code>,
+        <code>panelIds</code>, the CPI fields, <code>linkTemplate</code> /
+        <code>testLinkTemplate</code> and the read-only status fields.
+      </p>
+      <h3>Choosing panels</h3>
+      <p>
+        Providers with panel selection (currently Syno) can be limited to specific panels, each
+        priced separately. Which panels a survey may use depends on your account and on the
+        survey's country, LOI and IR, so the list is per survey and only exists once the survey
+        and its provider do:
+      </p>
+      <ol>
+        <li>
+          <strong>Add the provider</strong> —
+          <EndpointBadge method="POST" path="/subsets/{id}/providers" /> with
+          <code>{provider}</code> (or include it when creating the survey). Note the
+          <code>id</code> of the new allocation.
+        </li>
+        <li>
+          <strong>Get its available panels</strong> —
+          <EndpointBadge method="GET" path="/subsets/{id}/providers/{allocationId}/available-panels" />
+          answers <code>{panelGroups: [{title, panels: [{id, name, cpi, currency, selected}]}]}</code>.
+          <code>cpi</code> is that panel's price per complete for this survey, in your account's
+          currency; <code>selected</code> marks panels already saved. Providers without panel
+          selection answer <code>400</code>.
+        </li>
+        <li>
+          <strong>Save the chosen ones</strong> —
+          <EndpointBadge method="PATCH" path="/subsets/{id}/providers/{allocationId}" /> with
+          <code>{panelIds: [41, 764]}</code> (the panels' <code>id</code>s; <code>[]</code> clears
+          the choice so all panels are used). Answers <code>204</code>; the provider's CPI is
+          re-estimated for the new selection. The same call also updates
+          <code>percentage</code> and the per-provider links <code>linkTemplate</code> /
+          <code>testLinkTemplate</code>. Only while the survey is <strong>Draft</strong>
+          (<code>409</code> otherwise).
+        </li>
+      </ol>
+      <pre v-pre><code>PATCH /subsets/151/providers/88
+Content-Type: application/merge-patch+json
+
+{ "panelIds": [41, 764] }</code></pre>
+      <p>
+        <code>panelIds</code> must come from the available-panels list — on <code>PATCH</code>,
+        on <code>POST …/providers</code> and in a survey's <code>providers[]</code>. Anything else
+        is rejected with <code>422</code> (see Errors below). Panels saved earlier may stay even
+        if they have since left the list. In this demo, a survey's <em>Providers</em> tab walks
+        through the whole flow.
       </p>
       <p>
         Cost per interview is not fixed: it decreases with a higher incidence rate and increases
@@ -298,7 +427,11 @@ const constants = useConstants();
         per-allocation breakdown and <code>pricedProviderCount</code> /
         <code>totalProviderCount</code> — when not every provider is included yet, the estimate
         may still change) and track the
-        accrued total in <code>statistics.currentCost</code> during fieldwork. For commercial terms
+        accrued total in <code>statistics.currentCost</code> during fieldwork. All prices are in
+        your company's currency: CPIs come as numbers with a <code>currency</code> field
+        (repricings, responses, available panels), totals as strings with the currency appended
+        (<code>"12.5EUR"</code> — <code>estimatedCpi</code>, <code>estimatedCost</code>,
+        <code>currentCost</code>). Each response also carries its own <code>cpi</code>. For commercial terms
         and provider pricing, contact your Syno International representative.
       </p>
       <h3>Repricing</h3>
@@ -307,7 +440,7 @@ const constants = useConstants();
         LOI and incidence rate. When it rises, that provider <strong>stops collecting</strong> —
         its read-only <code>status</code> becomes Halted, <code>statusReason</code> is
         <code>repricing_pending</code> and <code>pendingRepricing</code> carries
-        <code>{id, currentCpi, newCpi, createdAt}</code> (visible in
+        <code>{id, currentCpi, newCpi, currency, createdAt}</code> (visible in
         <EndpointBadge method="GET" path="/subsets/{id}/providers" /> and on the survey). Other
         providers keep collecting; the survey pauses only if it was the last one collecting.
       </p>
@@ -332,6 +465,41 @@ const constants = useConstants();
         <code>violations</code> array naming each invalid field; auth failures (401) carry a
         <code>message</code>. The demo backend passes these through unchanged
         (<code>source: "distribution-api"</code>) so you always see the API's own response.
+      </p>
+      <p>Panel errors to handle when saving <code>panelIds</code>:</p>
+      <table>
+        <thead><tr><th>Status</th><th><code>detail</code></th><th>Meaning · what to do</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><code>422</code></td>
+            <td><code>Panels are not available for this subset: 41, 764.</code></td>
+            <td>The listed panels are not in the survey's available-panels list. Reload the list and pick again.</td>
+          </tr>
+          <tr>
+            <td><code>422</code></td>
+            <td><code>Panels are not available for distribution: 41.</code></td>
+            <td>The provider no longer offers these panels. Unselect them.</td>
+          </tr>
+          <tr>
+            <td><code>422</code></td>
+            <td><code>Panel IDs must be positive integers.</code></td>
+            <td>Send numeric panel <code>id</code>s only.</td>
+          </tr>
+          <tr>
+            <td><code>400</code></td>
+            <td><code>Panel selection is not available for this provider.</code></td>
+            <td>Available panels requested for a provider without panel selection. Leave <code>panelIds</code> empty for it.</td>
+          </tr>
+          <tr>
+            <td><code>409</code></td>
+            <td><code>Providers can only be updated on a not-launched subset.</code></td>
+            <td><code>PATCH …/providers/{allocationId}</code> on a launched survey. Panels are fixed after launch.</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="muted">
+        The demo turns these into plain messages that name the rejected panels — see
+        <code>client/src/api/errors.js</code>.
       </p>
     </div>
   </div>

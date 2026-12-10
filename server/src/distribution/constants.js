@@ -14,17 +14,18 @@
  * Survey (subset) lifecycle statuses.
  * A new survey starts in DRAFT (1). Launch it by PATCHing status to LIVE (3).
  * NEW (2) is a transitional state: launched, invitations going out, no
- * responses yet. HALTED (7) is set automatically when the incidence rate
- * drops too low — resume by setting LIVE again. COMPLETE (5) means fieldwork
- * stopped (cannot be restarted). CLOSED (6) is final and starts invoicing —
- * after that, response statuses can no longer be changed.
+ * responses yet. PAUSED (4) is set by you, or automatically (soft limit or
+ * limit reached, or its providers halted). HALTED (7) is a PROVIDER status
+ * (`providers[].status`, e.g. too-low incidence or a pending repricing) — a
+ * survey whose providers halt shows PAUSED. STOPPED (5) means fieldwork
+ * stopped (cannot be restarted). CLOSED (6) is final and starts invoicing.
  */
 export const SURVEY_STATUS = {
   DRAFT: 1,
   NEW: 2,
   LIVE: 3,
   PAUSED: 4,
-  COMPLETE: 5,
+  STOPPED: 5,
   CLOSED: 6,
   HALTED: 7,
   CANCELLED: 8,
@@ -52,16 +53,18 @@ export const SURVEY_STATUS_DESCRIPTIONS = {
   1: 'Created, not launched; freely modifiable. No invitations are sent.',
   2: 'Launched, invitations going out, no responses yet (transitional).',
   3: 'Fieldwork running, collecting responses. The only status you can set from Draft.',
-  4: 'Paused by you; invitations stop. Resume any time by setting Live.',
+  4: 'Paused by you, or automatically (soft limit or limit reached, or its providers halted); invitations stop. Resume by setting Live.',
   5: 'Fieldwork stopped; cannot be restarted. Also set automatically when the quota limits are reached and the survey (subset) is finished.',
   6: 'Final. Invoicing starts; response statuses can no longer be changed.',
-  7: 'Auto-paused by the platform (incidence rate too low); resume by setting Live.',
+  7: 'Halted by the platform — shown per provider (low incidence/quality or a pending repricing); the survey itself then shows Paused.',
   8: 'Cancelled.',
 };
 
 /**
- * Statuses a client is allowed to SET via PATCH …/subsets/{id}/status.
- * The API rejects anything outside [3, 4, 6] (Live, Paused, Closed).
+ * Statuses a client SETS via PATCH …/subsets/{id}/status: the documented
+ * values [3, 4, 6] (Live, Paused, Closed), along allowed transitions.
+ * (The API also accepts 5 Stopped along a transition, but it is not part of
+ * the documented contract, so the demo does not offer it.)
  */
 export const SETTABLE_SURVEY_STATUSES = [
   SURVEY_STATUS.LIVE,
@@ -75,10 +78,10 @@ export const SETTABLE_SURVEY_STATUSES = [
  */
 export const SURVEY_STATUS_TRANSITIONS = {
   [SURVEY_STATUS.DRAFT]: [SURVEY_STATUS.LIVE],
-  [SURVEY_STATUS.LIVE]: [SURVEY_STATUS.PAUSED, SURVEY_STATUS.COMPLETE, SURVEY_STATUS.CLOSED],
-  [SURVEY_STATUS.PAUSED]: [SURVEY_STATUS.LIVE, SURVEY_STATUS.COMPLETE, SURVEY_STATUS.CLOSED],
-  [SURVEY_STATUS.HALTED]: [SURVEY_STATUS.LIVE, SURVEY_STATUS.PAUSED, SURVEY_STATUS.COMPLETE, SURVEY_STATUS.CLOSED],
-  [SURVEY_STATUS.COMPLETE]: [SURVEY_STATUS.CLOSED],
+  [SURVEY_STATUS.LIVE]: [SURVEY_STATUS.PAUSED, SURVEY_STATUS.STOPPED, SURVEY_STATUS.CLOSED],
+  [SURVEY_STATUS.PAUSED]: [SURVEY_STATUS.LIVE, SURVEY_STATUS.STOPPED, SURVEY_STATUS.CLOSED],
+  [SURVEY_STATUS.HALTED]: [SURVEY_STATUS.LIVE, SURVEY_STATUS.PAUSED, SURVEY_STATUS.STOPPED, SURVEY_STATUS.CLOSED],
+  [SURVEY_STATUS.STOPPED]: [SURVEY_STATUS.CLOSED],
   [SURVEY_STATUS.CLOSED]: [],
 };
 
@@ -96,7 +99,17 @@ export const RESPONSE_STATUS = {
   COMPLETED: 5,
   TIMED_OUT: 6,
   GROUP_QUOTA_FULL: 11,
+  // The panelist clicked in while the target group was paused / halted /
+  // stopped / closed.
+  TARGET_GROUP_PAUSED: 13,
+  TARGET_GROUP_HALTED: 14,
+  TARGET_GROUP_STOPPED: 15,
+  TARGET_GROUP_CLOSED: 16,
 };
+
+// Fallback labels only — GET /reference/response-statuses is the
+// authoritative list ({id, name, changeable}); `changeable` marks the
+// statuses a response can be changed to.
 
 export const RESPONSE_STATUS_LABELS = {
   0: 'New',
@@ -107,13 +120,20 @@ export const RESPONSE_STATUS_LABELS = {
   5: 'Completed',
   6: 'Timed out',
   11: 'Group quota full',
+  13: 'Target group paused',
+  14: 'Target group halted',
+  15: 'Target group stopped',
+  16: 'Target group closed',
 };
 
 /**
  * Statuses a client may set during reconciliation via
  * PATCH …/responses/{guid}/status — e.g. reject a complete for bad quality
  * (QUALITY_TERMINATE) or compensate a wrongly screened respondent
- * (COMPLETED). Allowed only until the survey is Closed.
+ * (COMPLETED). Allowed until the survey is Closed (422 afterwards).
+ * Rejecting completes is capped: by default at most 50% of the survey's
+ * completes can be moved away from Completed (422 "Completes rejection
+ * limit reached: …" beyond that).
  */
 export const SETTABLE_RESPONSE_STATUSES = [
   RESPONSE_STATUS.SCREEN_OUT,
@@ -175,4 +195,46 @@ export const REPRICING_STATUSES = ['pending', 'accepted', 'declined', 'supersede
 export const PROVIDER_STATUS_REASON_LABELS = {
   repricing_pending: 'New price awaits your decision',
   low_quality: 'Halted for low quality',
+};
+
+/**
+ * Most GUIDs one bulk status change may carry
+ * (PATCH /samples/{id}/responses/statuses).
+ */
+export const BULK_RESPONSE_STATUS_MAX_GUIDS = 500;
+
+/**
+ * Survey (subset) event types — GET /subsets/{id}/events[?event=]. Logged
+ * from the launch on; `launched` lists every field as launched, the later
+ * events change them. Labels are the demo's own wording.
+ */
+export const SUBSET_EVENT_LABELS = {
+  launched: 'Launched',
+  launched_fully: 'Launched fully',
+  status_changed: 'Status changed',
+  limit_changed: 'Limit changed',
+  soft_limit_changed: 'Soft limit changed',
+  field_period_changed: 'Field period changed',
+  name_changed: 'Name changed',
+  quota_limit_changed: 'Quota limit changed',
+  provider_added: 'Provider added',
+  provider_launched: 'Provider launched',
+  repricing_accepted: 'Repricing accepted',
+  repricing_declined: 'Repricing declined',
+};
+export const SUBSET_EVENT_TYPES = Object.keys(SUBSET_EVENT_LABELS);
+
+/**
+ * Why a status changed — `data.reason` of a `status_changed` event; null
+ * when the status was changed directly (by you, via PATCH …/status).
+ */
+export const SUBSET_EVENT_REASON_LABELS = {
+  limit_reached: 'the limit was reached',
+  soft_limit_reached: 'the soft limit was reached',
+  providers: 'its providers changed status',
+  sample_closed: 'the project was closed',
+  tracker_paused: 'the tracker was paused',
+  tracker_resumed: 'the tracker was resumed',
+  tracker_stopped: 'the tracker was stopped',
+  tracker_window_ended: 'the tracker window ended',
 };
