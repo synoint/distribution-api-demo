@@ -26,6 +26,9 @@ export function metaRouter() {
       genderLabels: constants.GENDER_LABELS,
       panelistRedirects: constants.PANELIST_REDIRECTS,
       surveyUrlIdPlaceholder: constants.SURVEY_URL_ID_PLACEHOLDER,
+      bulkResponseStatusMaxGuids: constants.BULK_RESPONSE_STATUS_MAX_GUIDS,
+      subsetEventLabels: constants.SUBSET_EVENT_LABELS,
+      subsetEventReasonLabels: constants.SUBSET_EVENT_REASON_LABELS,
     });
   });
 

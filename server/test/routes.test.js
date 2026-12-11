@@ -133,8 +133,34 @@ describe('survey provider routes', () => {
     await request(app).post('/api/subsets/151/providers').send(body).expect(201);
     expect(api.post).toHaveBeenLastCalledWith('/subsets/151/providers', body);
 
-    await request(app).get('/api/subsets/151/providers/3').expect(200);
-    expect(api.get).toHaveBeenLastCalledWith('/subsets/151/providers/3');
+    // Single allocation by its own (subset provider) id, not the provider id
+    await request(app).get('/api/subsets/151/providers/88').expect(200);
+    expect(api.get).toHaveBeenLastCalledWith('/subsets/151/providers/88');
+  });
+
+  it('lists the available panels of an allocation', async () => {
+    const panelGroups = [{ title: 'Syno', panels: [{ id: 41, name: 'Panel A', cpi: 2.5, currency: 'EUR', selected: false }] }];
+    const { app, api } = appWith(stubApi({ get: vi.fn().mockResolvedValue({ panelGroups }) }));
+    const res = await request(app).get('/api/subsets/151/providers/88/available-panels').expect(200);
+    expect(res.body.panelGroups).toEqual(panelGroups);
+    expect(api.get).toHaveBeenLastCalledWith('/subsets/151/providers/88/available-panels');
+  });
+
+  it('updates an allocation via PATCH and answers 204 when upstream has no body', async () => {
+    const { app, api } = appWith(stubApi({ patch: vi.fn().mockResolvedValue(null) }));
+    const body = { panelIds: [41, 764] };
+    const res = await request(app).patch('/api/subsets/151/providers/88').send(body).expect(204);
+    expect(res.text).toBe('');
+    expect(api.patch).toHaveBeenLastCalledWith('/subsets/151/providers/88', body);
+  });
+
+  it('passes a panel availability error through unchanged', async () => {
+    const problem = { status: 422, detail: 'Panels are not available for this subset: 764.' };
+    const { app } = appWith(stubApi({
+      patch: vi.fn().mockRejectedValue(new DistributionApiError(422, problem)),
+    }));
+    const res = await request(app).patch('/api/subsets/151/providers/88').send({ panelIds: [764] }).expect(422);
+    expect(res.body).toEqual({ source: 'distribution-api', ...problem });
   });
 
   it('removes an allocation by its id and answers 204', async () => {
@@ -228,5 +254,73 @@ describe('statistics routes', () => {
 
     await request(app).get('/api/subsets/151/feasibility').expect(200);
     expect(api.get).toHaveBeenLastCalledWith('/subsets/151/feasibility');
+  });
+});
+
+describe('response statuses reference', () => {
+  it('proxies the response status list', async () => {
+    const { app, api } = appWith();
+    await request(app).get('/api/reference/response-statuses').expect(200);
+    expect(api.get).toHaveBeenLastCalledWith('/reference/response-statuses');
+  });
+});
+
+describe('bulk response status change', () => {
+  it('forwards status and guids and returns the per-GUID array', async () => {
+    const results = [
+      { guid: 'abc', status: 4, result: 'success', error: null },
+      { guid: 'zzz', status: null, result: 'failure', error: 'Response not found.' },
+    ];
+    const { app, api } = appWith(stubApi({ patch: vi.fn().mockResolvedValue(results) }));
+    const body = { status: 4, guids: ['abc', 'zzz'] };
+    const res = await request(app).patch('/api/samples/7/responses/statuses').send(body).expect(200);
+    expect(res.body).toEqual(results);
+    expect(api.patch).toHaveBeenLastCalledWith('/samples/7/responses/statuses', body);
+  });
+
+  it('rejects a non-settable status or a bad GUID list without calling upstream', async () => {
+    const { app, api } = appWith();
+    await request(app).patch('/api/samples/7/responses/statuses').send({ status: 1, guids: ['a'] }).expect(400);
+    await request(app).patch('/api/samples/7/responses/statuses').send({ status: 4, guids: [] }).expect(400);
+    const tooMany = Array.from({ length: 501 }, (_, i) => `g${i}`);
+    await request(app).patch('/api/samples/7/responses/statuses').send({ status: 4, guids: tooMany }).expect(400);
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+});
+
+describe('survey events', () => {
+  it('forwards the since and event filters', async () => {
+    const { app, api } = appWith();
+    await request(app).get('/api/subsets/151/events?since=2026-12-03T10:00:00Z&event=status_changed').expect(200);
+    expect(api.get).toHaveBeenLastCalledWith('/subsets/151/events', {
+      query: { since: '2026-12-03T10:00:00Z', event: 'status_changed' },
+    });
+  });
+
+  it('rejects an unknown event type locally', async () => {
+    const { app, api } = appWith();
+    const res = await request(app).get('/api/subsets/151/events?event=nope').expect(400);
+    expect(res.body.detail).toContain('status_changed');
+    expect(api.get).not.toHaveBeenCalled();
+  });
+});
+
+describe('soft launch routes', () => {
+  it('soft-launches and changes the soft limit with only {softLimit}', async () => {
+    const { app, api } = appWith();
+    await request(app).patch('/api/samples/7/subsets/151/soft-launch').send({ softLimit: 20, extra: 1 }).expect(200);
+    expect(api.patch).toHaveBeenLastCalledWith('/samples/7/subsets/151/soft-launch', { softLimit: 20 });
+    await request(app).patch('/api/samples/7/subsets/151/soft-limit').send({ softLimit: 30 }).expect(200);
+    expect(api.patch).toHaveBeenLastCalledWith('/samples/7/subsets/151/soft-limit', { softLimit: 30 });
+  });
+
+  it('launches fully without a body and passes a partial failure through', async () => {
+    const problem = { status: 422, detail: 'Could not launch fully: … Launch fully again to retry.' };
+    const { app, api } = appWith(stubApi({
+      patch: vi.fn().mockRejectedValue(new DistributionApiError(422, problem)),
+    }));
+    const res = await request(app).patch('/api/samples/7/subsets/151/launch-fully').expect(422);
+    expect(api.patch).toHaveBeenLastCalledWith('/samples/7/subsets/151/launch-fully');
+    expect(res.body.detail).toContain('Launch fully again');
   });
 });

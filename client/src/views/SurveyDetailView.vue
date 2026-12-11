@@ -10,6 +10,11 @@ import StatsGrid from '@/components/StatsGrid.vue';
 import JsonPreview from '@/components/JsonPreview.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import TestModeDisclaimer from '@/components/TestModeDisclaimer.vue';
+import ApiErrorMessage from '@/components/ApiErrorMessage.vue';
+import PanelPickerDialog from '@/components/PanelPickerDialog.vue';
+import ResponsesPanel from '@/components/ResponsesPanel.vue';
+import SoftLaunchPanel from '@/components/SoftLaunchPanel.vue';
+import SurveyEvents from '@/components/SurveyEvents.vue';
 
 /**
  * Survey (subset) detail — lifecycle, quotas, providers, responses,
@@ -22,15 +27,21 @@ const props = defineProps({
 const constants = useConstants();
 // Set when opened from a closed/archived project: the API then rejects
 // status and limit changes for every survey of that project (409).
-const projectState = useRoute().query.project;
+const route = useRoute();
+const projectState = route.query.project;
 
-const TABS = ['Overview', 'Status', 'Quotas', 'Providers', 'Repricing', 'Responses', 'Statistics'];
+const TABS = ['Overview', 'Status', 'Quotas', 'Providers', 'Repricing', 'Responses', 'Activity', 'Statistics'];
 const tab = ref('Overview');
 
 const survey = useAsync(() => api.get(`/samples/${props.sampleId}/subsets/${props.subsetId}`));
 const feasibility = useAsync(() => api.get(`/subsets/${props.subsetId}/feasibility`));
 // The provider catalog names providers in the repricing banner and tables.
-onMounted(() => { survey.run(); providerCatalog.run(); });
+// `?tab=Providers` (e.g. right after creating a survey) opens that tab.
+onMounted(() => {
+  survey.run();
+  providerCatalog.run();
+  if (TABS.includes(route.query.tab)) openTab(route.query.tab);
+});
 
 // Closed is final: the API rejects limit, provider and response-status
 // changes on a closed survey, so the UI doesn't offer them.
@@ -39,7 +50,7 @@ const isClosed = computed(
 );
 // Limits are frozen once the survey is Stopped (5) or Closed (6).
 const limitsLocked = computed(() =>
-  [constants.value?.surveyStatus?.COMPLETE, constants.value?.surveyStatus?.CLOSED]
+  [constants.value?.surveyStatus?.STOPPED, constants.value?.surveyStatus?.CLOSED]
     .includes(survey.data.value?.status));
 const isDraft = computed(
   () => survey.data.value?.status === constants.value?.surveyStatus?.DRAFT,
@@ -120,6 +131,10 @@ const providerAllocation = useAsync(() => api.get(`/subsets/${props.subsetId}/pr
 const providerCatalog = useAsync(() => api.get('/reference/providers'));
 const providerName = (id) =>
   providerCatalog.data.value?.providers?.find((provider) => provider.id === id)?.name ?? `#${id}`;
+// Only providers flagged `supportsPanelSelection` (currently Syno) have an
+// available-panels list.
+const supportsPanelSelection = (id) =>
+  providerCatalog.data.value?.providers?.find((provider) => provider.id === id)?.supportsPanelSelection ?? false;
 // Each provider can be allocated once per survey.
 const addableProviders = computed(() => {
   const taken = new Set((providerAllocation.data.value?.subsetProviders ?? []).map((a) => a.provider));
@@ -142,6 +157,29 @@ const addProvider = useAsync(async () => {
 });
 
 /**
+ * GET /subsets/{id}/providers/{allocationId} — one allocation, addressed by
+ * its own `id` (the provider id was accepted until 13 Nov 2026; deprecated).
+ */
+const providerDetail = useAsync((allocation) =>
+  api.get(`/subsets/${props.subsetId}/providers/${allocation.id}`));
+
+/**
+ * Panels: GET …/providers/{allocationId}/available-panels lists what this
+ * survey may use (with CPI), PATCH …/providers/{allocationId} saves the
+ * choice. The dialog does both; the table reloads after a save.
+ */
+const panelPicker = ref(null);
+const panelsSaved = ref(null);
+function choosePanels(allocation) {
+  panelsSaved.value = null;
+  panelPicker.value.open(allocation);
+}
+async function onPanelsSaved(saved) {
+  panelsSaved.value = saved;
+  await providerAllocation.run();
+}
+
+/**
  * DELETE /subsets/{id}/providers/{allocationId} — Draft only. Addressed by
  * the allocation's own `id`, not the provider id.
  */
@@ -159,7 +197,7 @@ const removeProvider = useAsync(async () => {
 
 /* ---------- Repricing tab ---------- */
 // Every provider on the survey resource carries a read-only
-// `pendingRepricing` ({id, currentCpi, newCpi, createdAt} or null) — enough
+// `pendingRepricing` ({id, currentCpi, newCpi, currency, createdAt} or null) — enough
 // to flag a waiting decision without calling the repricings endpoint.
 const pendingProviders = computed(() =>
   (survey.data.value?.providers ?? []).filter((provider) => provider.pendingRepricing));
@@ -192,19 +230,7 @@ const decide = useAsync(async () => {
   return result;
 });
 
-/* ---------- Responses tab ---------- */
-const responses = useAsync(() => api.get(`/subsets/${props.subsetId}/responses`));
-const reconcileError = ref(null);
-async function reconcile(guid, status) {
-  // PATCH …/responses/{guid}/status — only [2,3,4,5,11], until Closed.
-  reconcileError.value = null;
-  try {
-    await api.patch(`/subsets/${props.subsetId}/responses/${guid}/status`, { status: Number(status) });
-    await responses.run();
-  } catch (e) {
-    reconcileError.value = e;
-  }
-}
+/* Responses (incl. bulk reconciliation) → ResponsesPanel; activity → SurveyEvents. */
 
 /* ---------- Statistics tab ---------- */
 const stats = useAsync(() => api.get(`/subsets/${props.subsetId}/statistics`));
@@ -219,7 +245,6 @@ function openTab(next) {
     providerAllocation.run();
   }
   if (next === 'Repricing') repricings.run();
-  if (next === 'Responses' && !responses.data.value) responses.run();
   if (next === 'Statistics') stats.run();
 }
 </script>
@@ -228,8 +253,9 @@ function openTab(next) {
   <div class="page">
     <p><RouterLink :to="{ name: 'project-detail', params: { sampleId } }">← Back to project</RouterLink></p>
 
-    <p v-if="survey.loading.value" class="muted">Loading survey…</p>
-    <p v-else-if="survey.error.value" class="error-text">{{ survey.error.value.message }}</p>
+    <!-- Only on first load: reloads keep the page (and open panels) in place. -->
+    <p v-if="survey.loading.value && !survey.data.value" class="muted">Loading survey…</p>
+    <p v-else-if="survey.error.value && !survey.data.value" class="error-text">{{ survey.error.value.message }}</p>
 
     <template v-else-if="survey.data.value">
       <div class="spread">
@@ -266,6 +292,9 @@ function openTab(next) {
           <dt>Name</dt><dd>{{ survey.data.value.name }}</dd>
           <dt>Created</dt><dd>{{ survey.data.value.createdAt ?? '—' }}</dd>
           <dt>Limit</dt><dd>{{ survey.data.value.limit }}</dd>
+          <template v-if="survey.data.value.isSoftLaunch">
+            <dt>Soft limit</dt><dd>{{ survey.data.value.softLimit }} <span class="muted">(soft-launched — see the Status tab)</span></dd>
+          </template>
           <dt>Field period</dt><dd>{{ survey.data.value.fieldPeriod }} days</dd>
           <dt>Country</dt><dd>{{ survey.data.value.countryId }}</dd>
           <dt>Language</dt><dd>{{ survey.data.value.languageId }}</dd>
@@ -322,12 +351,15 @@ function openTab(next) {
       <div v-if="tab === 'Status'" class="card">
         <EndpointBadge method="PATCH" path="/samples/{sampleId}/subsets/{id}/status" />
         <p class="muted">
-          Lifecycle: Draft → Live → (Paused ⇄ Live) → Stopped/Closed. A client may only set
+          Lifecycle: Draft → Live (or a capped <em>soft launch</em>, below) → (Paused ⇄ Live) →
+          Stopped/Closed. A client may only set
           <strong>Live (3)</strong>, <strong>Paused (4)</strong> or <strong>Closed (6)</strong>.
-          Halted (7) is set automatically on too-low incidence — resume with Live. Closed is final
-          and starts invoicing. On launch, providers that can't field the survey's country/language
-          are skipped automatically (422 only if none can); going Live is also refused while the
-          survey or project limit is already reached.
+          The survey also pauses automatically (limit reached, or its providers halted on low
+          incidence or a pending repricing) — resume with Live. Closed is final and starts
+          invoicing. On launch, every provider <em>you</em> chose must support the survey's
+          country/language (<code>422</code> otherwise); default providers that can't are skipped
+          (<code>422</code> only if none can). Going Live is also refused while the survey or
+          project limit is already reached.
         </p>
         <p v-if="!statusOptions.length" class="muted">
           No transitions available from the current status.
@@ -362,6 +394,14 @@ function openTab(next) {
           </p>
           <p v-else>Invitations stop while the survey is paused; resume any time with Live.</p>
         </ConfirmDialog>
+
+        <SoftLaunchPanel
+          v-if="!isClosed"
+          :sample-id="sampleId"
+          :subset-id="subsetId"
+          :survey="survey.data.value"
+          @changed="survey.run"
+        />
       </div>
 
       <!-- Quotas -->
@@ -430,6 +470,9 @@ function openTab(next) {
       <div v-if="tab === 'Providers'" class="card">
         <EndpointBadge method="GET" path="/subsets/{id}/providers" />
         <EndpointBadge method="POST" path="/subsets/{id}/providers" />
+        <EndpointBadge method="GET" path="/subsets/{id}/providers/{allocationId}" />
+        <EndpointBadge method="GET" path="/subsets/{id}/providers/{allocationId}/available-panels" />
+        <EndpointBadge method="PATCH" path="/subsets/{id}/providers/{allocationId}" />
         <EndpointBadge method="DELETE" path="/subsets/{id}/providers/{allocationId}" />
         <p class="muted">
           <code>status</code>, <code>statusReason</code> and <code>pendingRepricing</code> are
@@ -437,6 +480,12 @@ function openTab(next) {
           Providers can be added until the survey is Closed (on a Live survey a new provider starts
           fielding right away) but only <strong>removed while it is Draft</strong>. A survey with no
           providers gets default ones assigned automatically when it is launched.
+        </p>
+        <p class="muted">
+          <strong>Panels</strong> (providers with panel selection, currently Syno): add the provider,
+          then <em>Choose panels</em> lists the panels this survey may use with their CPI and saves
+          your pick with <code>PATCH</code> — Draft only. Every <code>…/providers/{allocationId}</code>
+          route takes the allocation's own <code>id</code>, not the provider id.
         </p>
         <TestModeDisclaimer>
           for test accounts the allocation may differ from what was submitted — non-test providers
@@ -455,7 +504,15 @@ function openTab(next) {
               <td>{{ alloc.id }}</td>
               <td>{{ providerName(alloc.provider) }} <span class="muted">(id {{ alloc.provider }})</span></td>
               <td>{{ alloc.percentage }}%</td>
-              <td>{{ alloc.panelIds?.join(', ') || '—' }}</td>
+              <td>
+                <span v-if="alloc.panelIds?.length">{{ alloc.panelIds.join(', ') }}</span>
+                <span v-else class="muted" :title="supportsPanelSelection(alloc.provider) ? 'No panels chosen — the provider uses every panel available to this survey' : undefined">
+                  {{ supportsPanelSelection(alloc.provider) ? 'all' : '—' }}
+                </span>
+                <div v-if="supportsPanelSelection(alloc.provider)">
+                  <a href="#" @click.prevent="choosePanels(alloc)">{{ isDraft ? 'Choose panels…' : 'View panels…' }}</a>
+                </div>
+              </td>
               <td>
                 <StatusBadge v-if="alloc.status != null" :status="alloc.status" />
                 <span v-else class="muted" title="Set once the survey is launched">—</span>
@@ -471,7 +528,13 @@ function openTab(next) {
                 </span>
                 <span v-else class="muted">—</span>
               </td>
-              <td>
+              <td class="actions-cell">
+                <button
+                  class="secondary"
+                  :disabled="providerDetail.loading.value"
+                  title="GET /subsets/{id}/providers/{allocationId}"
+                  @click="providerDetail.run(alloc).catch(() => {})"
+                >Details</button>
                 <button
                   class="secondary"
                   :disabled="!isDraft || removeProvider.loading.value"
@@ -483,6 +546,17 @@ function openTab(next) {
           </tbody>
         </table>
         <p v-if="removeProvider.error.value" class="error-text">{{ removeProvider.error.value.message }}</p>
+        <p v-if="panelsSaved" class="ok-text">
+          ✅ Panels saved for allocation #{{ panelsSaved.allocation.id }}:
+          {{ panelsSaved.panelIds.length ? panelsSaved.panelIds.join(', ') : 'none (all panels)' }}.
+        </p>
+        <ApiErrorMessage :error="providerDetail.error.value" />
+        <JsonPreview
+          v-if="providerDetail.data.value"
+          :title="`Response from GET …/providers/${providerDetail.data.value.id}`"
+          :value="providerDetail.data.value"
+          open
+        />
 
         <form v-if="!isClosed" class="row" style="margin-top: 1rem" @submit.prevent="addProvider.run">
           <label class="field"><span>Add provider</span>
@@ -500,8 +574,25 @@ function openTab(next) {
         <p v-if="!isClosed && providerCatalog.data.value && !addableProviders.length" class="muted">
           Every available provider is already allocated.
         </p>
-        <p v-if="addProvider.error.value" class="error-text">{{ addProvider.error.value.message }}</p>
+        <ApiErrorMessage :error="addProvider.error.value" />
+        <p
+          v-if="addProvider.data.value && isDraft && supportsPanelSelection(addProvider.data.value.provider)
+            && panelsSaved?.allocation.id !== addProvider.data.value.id"
+        >
+          Added. Next step:
+          <button class="secondary" type="button" @click="choosePanels(addProvider.data.value)">
+            Choose panels for {{ providerName(addProvider.data.value.provider) }}…
+          </button>
+        </p>
         <JsonPreview v-if="addProvider.data.value" title="Response from POST …/providers (201)" :value="addProvider.data.value" />
+
+        <PanelPickerDialog
+          ref="panelPicker"
+          :subset-id="subsetId"
+          :editable="isDraft"
+          :provider-name="providerName"
+          @saved="onPanelsSaved"
+        />
 
         <ConfirmDialog
           ref="removeDialog"
@@ -565,8 +656,8 @@ function openTab(next) {
               <td>{{ repricing.id }}</td>
               <td>{{ providerName(repricing.provider) }} <span class="muted">(id {{ repricing.provider }})</span></td>
               <td>{{ repricing.subsetProviderId ?? '—' }}</td>
-              <td>{{ repricing.currentCpi ?? '—' }}</td>
-              <td><strong>{{ repricing.newCpi }}</strong></td>
+              <td>{{ repricing.currentCpi ?? '—' }} {{ repricing.currentCpi != null ? repricing.currency : '' }}</td>
+              <td><strong>{{ repricing.newCpi }} {{ repricing.currency }}</strong></td>
               <td><StatusBadge :status="repricing.status" kind="repricing" /></td>
               <td>{{ repricing.createdAt }}</td>
               <td>{{ repricing.resolvedAt ?? '—' }}</td>
@@ -604,7 +695,7 @@ function openTab(next) {
         >
           <p v-if="pendingDecision?.action === 'accept'">
             <strong>{{ providerName(pendingDecision.repricing.provider) }} resumes collecting at
-            CPI {{ pendingDecision.repricing.newCpi }}</strong>
+            CPI {{ pendingDecision.repricing.newCpi }} {{ pendingDecision.repricing.currency }}</strong>
             (currently {{ pendingDecision.repricing.currentCpi ?? '—' }}). Every further complete from
             this provider is billed at the new price.
           </p>
@@ -618,41 +709,12 @@ function openTab(next) {
 
       <!-- Responses -->
       <div v-if="tab === 'Responses'" class="card">
-        <EndpointBadge method="GET" path="/subsets/{id}/responses" />
-        <EndpointBadge method="PATCH" path="/subsets/{id}/responses/{guid}/status" />
-        <p class="muted">
-          One row per respondent attempt, keyed by GUID (the value substituted for
-          <code>[ID]</code> in your survey URL). Reconcile by changing statuses — allowed until the
-          survey is Closed.
-        </p>
-        <p v-if="responses.loading.value" class="muted">Loading…</p>
-        <p v-else-if="responses.error.value" class="error-text">
-          {{ responses.error.value.message }}
-          <span class="muted">(the API currently answers 500 for surveys that were never launched)</span>
-        </p>
-        <p v-else-if="!responses.data.value?.responses?.length" class="muted">
-          No responses yet — they appear once the survey is Live and panelists enter.
-        </p>
-        <table v-else>
-          <thead><tr><th>GUID</th><th>Status</th><th>Provider</th><th>Created</th><th>Set status…</th></tr></thead>
-          <tbody>
-            <tr v-for="response in responses.data.value.responses" :key="response.guid">
-              <td style="font-family: var(--mono); font-size: 0.8rem">{{ response.guid }}</td>
-              <td><StatusBadge :status="response.status" kind="response" /></td>
-              <td>{{ response.provider }}</td>
-              <td>{{ response.created }}</td>
-              <td>
-                <select :disabled="isClosed" @change="reconcile(response.guid, $event.target.value)">
-                  <option value="" disabled selected>{{ isClosed ? 'survey closed' : 'change…' }}</option>
-                  <option v-for="status in constants?.settableResponseStatuses ?? []" :key="status" :value="status">
-                    {{ constants?.responseStatusLabels[status] }}
-                  </option>
-                </select>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-if="reconcileError" class="error-text">{{ reconcileError.message }}</p>
+        <ResponsesPanel :sample-id="sampleId" :subset-id="subsetId" :is-closed="isClosed" />
+      </div>
+
+      <!-- Activity -->
+      <div v-if="tab === 'Activity'" class="card">
+        <SurveyEvents :subset-id="subsetId" :provider-name="providerName" />
       </div>
 
       <!-- Statistics -->
@@ -678,4 +740,7 @@ function openTab(next) {
 }
 .tabs { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 1rem 0; }
 .tabs button.active { background: var(--accent); color: #fff; }
+.actions-cell { white-space: nowrap; }
+.actions-cell button + button { margin-left: 0.4rem; }
+.ok-text { color: var(--ok); }
 </style>

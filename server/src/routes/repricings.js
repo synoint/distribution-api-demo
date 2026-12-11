@@ -13,7 +13,7 @@ import { REPRICING_STATUSES } from '../distribution/constants.js';
  * (GET /subsets/{id}/providers and the survey's `providers`):
  *   status            read-only status id of the provider, null before launch
  *   statusReason      "repricing_pending" | "low_quality" | null
- *   pendingRepricing  {id, currentCpi, newCpi, createdAt} | null
+ *   pendingRepricing  {id, currentCpi, newCpi, currency, createdAt} | null
  */
 export function repricingsRouter(api) {
   const router = Router();
@@ -21,8 +21,8 @@ export function repricingsRouter(api) {
   /**
    * GET /subsets/{subsetId}/repricings[?status=pending] — newest first.
    * Response: {repricings: [{id, subsetProviderId, provider, currentCpi,
-   *   newCpi, status, createdAt, resolvedAt}]}
-   * CPIs are in the account's default currency. `status` is one of
+   *   newCpi, currency, status, createdAt, resolvedAt}]}
+   * CPIs are numbers in `currency` (your company's currency). `status` is one of
    * pending | accepted | declined | superseded (a newer price replaced it
    * before a decision). A provider has at most one pending repricing.
    * We pre-validate the filter locally (upstream answers 422 for an unknown
